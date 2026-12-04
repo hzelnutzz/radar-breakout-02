@@ -1,74 +1,83 @@
 #!/usr/bin/env python3
-"""Undervisited radar: rank low-visit games by breakout likelihood.
+"""Undervisited radar ranking.
 
-For every ``*.in`` file in $MAKEFUN_INPUT_DIR (JSON of the shape
-``{"games": [...]}``, each game carrying ``id``, ``visits``,
-``favorites``, ``avg_session_min``, ``days_since_release`` and a
-``daily_visits`` window of ints), score how likely each game is to
-break out to 100k visits within 30 days, keep only games still under
-the 25k-visit radar, and write the most promising ids (at most 10,
-best first) to ``<stem>.out`` in $MAKEFUN_OUTPUT_DIR as
-``{"ranked": [...]}``.
+Reads game snapshots (*.in) from $MAKEFUN_INPUT_DIR and writes one ranking
+file (<input stem>.out) into $MAKEFUN_OUTPUT_DIR for each snapshot. A ranking
+holds at most 10 string ids of under-visited games, likeliest breakout first.
 
-Deterministic: Python stdlib only, no network, no randomness.
+Python 3 stdlib only; deterministic; no network access. The scoring weights,
+the gate threshold, and the window constants are fixed by the task spec.
 """
 
 import json
 import math
 import os
+import statistics
 
-VISIT_CAP = 25000
+BIG_VISIT_THRESHOLD = 25000
+GATE_MEDIAN_FLOOR = 0.90
 MAX_RANKED = 10
-NEW_GAME_BOOST = 5.0  # spec leaves the magnitude open; sized to lift genuine late-window launches over established slow growers
+
+
+def drift_ratio(game):
+    """Latest-7-days vs first-7-days visit drift, +1 smoothed; the gate metric."""
+    daily = game["daily_visits"]
+    return (sum(daily[-7:]) + 1) / (sum(daily[:7]) + 1)
+
+
+def first_nonzero_position(daily):
+    """Index of the first nonzero entry of daily_visits; 14 when all are zero."""
+    for index, visits in enumerate(daily):
+        if visits != 0:
+            return index
+    return 14
 
 
 def breakout_score(game):
+    """Likeliest-breakout score; higher means a likelier breakout."""
     daily = game["daily_visits"]
-    visits = game["visits"]
     s7 = sum(daily[-7:])
-    ratio_recent = (sum(daily[-3:]) + 1) / (sum(daily[-7:-3]) + 4)
-    score = (
-        1.2 * math.log(max(ratio_recent, 0.1))
-        + 0.9 * math.log(s7 + 1)
-        + 7 * game["favorites"] / (visits + 1)
-        + 0.05 * game["avg_session_min"]
+    r3 = (sum(daily[-3:]) + 1) / (sum(daily[-7:-3]) + 4)
+    r7 = (s7 + 1) / (sum(daily[:7]) + 1)
+    fav_ratio = game["favorites"] / (game["visits"] + 1)
+    first_pos = first_nonzero_position(daily)
+    return (
+        2.508 * math.log(max(r3, 0.1))
+        + 1.104 * math.log(max(r7, 0.1))
+        - 0.394 * math.log(s7 + 1)
+        + 1.667 * 100 * fav_ratio
+        + 0.59 * game["avg_session_min"]
+        - 0.080 * game["days_since_release"] / 30
+        - 0.499 * first_pos / 14
     )
-    if is_new_game(daily):
-        score += NEW_GAME_BOOST
-    return score
 
 
-def is_new_game(daily):
-    midpoint = len(daily) // 2
-    for index, visits in enumerate(daily):
-        if visits != 0:
-            return index >= midpoint
-    return False  # all-zero window: no first-visit signal at all
-
-
-def ranked_ids(path):
-    with open(path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    candidates = [game for game in data["games"] if game["visits"] < VISIT_CAP]
-    candidates.sort(key=breakout_score, reverse=True)
-    return [game["id"] for game in candidates[:MAX_RANKED]]
+def rank_games(games):
+    """Rank the under-visited games of one snapshot, honoring the drift gate."""
+    big = [game for game in games if game["visits"] >= BIG_VISIT_THRESHOLD]
+    if big and statistics.median(drift_ratio(game) for game in big) < GATE_MEDIAN_FLOOR:
+        return []
+    eligible = [game for game in games if game["visits"] < BIG_VISIT_THRESHOLD]
+    scored = sorted(
+        ((breakout_score(game), str(game["id"])) for game in eligible),
+        key=lambda item: (-item[0], item[1]),
+    )
+    return [game_id for _, game_id in scored[:MAX_RANKED]]
 
 
 def main():
-    input_dir = os.environ.get("MAKEFUN_INPUT_DIR")
-    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
-    if not input_dir or not output_dir:
-        raise SystemExit("usage: MAKEFUN_INPUT_DIR=<dir> MAKEFUN_OUTPUT_DIR=<dir> python3 main.py")
-    if not os.path.isdir(input_dir):
-        raise SystemExit(f"MAKEFUN_INPUT_DIR does not exist: {input_dir}")
+    input_dir = os.environ["MAKEFUN_INPUT_DIR"]
+    output_dir = os.environ["MAKEFUN_OUTPUT_DIR"]
     os.makedirs(output_dir, exist_ok=True)
     for name in sorted(os.listdir(input_dir)):
         if not name.endswith(".in"):
             continue
-        ranked = ranked_ids(os.path.join(input_dir, name))
-        out_path = os.path.join(output_dir, name[:-3] + ".out")
-        with open(out_path, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ranked": ranked}) + "\n")
+        with open(os.path.join(input_dir, name), encoding="utf-8") as source:
+            snapshot = json.load(source)
+        ranked = rank_games(snapshot["games"])
+        out_name = name[: -len(".in")] + ".out"
+        with open(os.path.join(output_dir, out_name), "w", encoding="utf-8") as target:
+            json.dump({"ranked": ranked}, target, separators=(",", ":"))
 
 
 if __name__ == "__main__":

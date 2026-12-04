@@ -1,73 +1,74 @@
+#!/usr/bin/env python3
+"""Undervisited radar: rank low-visit games by breakout likelihood.
+
+For every ``*.in`` file in $MAKEFUN_INPUT_DIR (JSON of the shape
+``{"games": [...]}``, each game carrying ``id``, ``visits``,
+``favorites``, ``avg_session_min``, ``days_since_release`` and a
+``daily_visits`` window of ints), score how likely each game is to
+break out to 100k visits within 30 days, keep only games still under
+the 25k-visit radar, and write the most promising ids (at most 10,
+best first) to ``<stem>.out`` in $MAKEFUN_OUTPUT_DIR as
+``{"ranked": [...]}``.
+
+Deterministic: Python stdlib only, no network, no randomness.
+"""
+
 import json
 import math
 import os
-import statistics
+
+VISIT_CAP = 25000
+MAX_RANKED = 10
+NEW_GAME_BOOST = 5.0  # spec leaves the magnitude open; sized to lift genuine late-window launches over established slow growers
 
 
-def _score(game):
-    d = game["daily_visits"]
-
-    m3 = sum(d[-3:]) / 3.0
-    m4 = sum(d[-7:-3]) / 4.0
-
-    tail = d[-5:]
-    nonzero = [x for x in tail if x != 0]
-    # A slope needs two distinct nonzero observations and a nonzero denominator;
-    # otherwise use a neutral value so sparse tails are not penalized.
-    if len(nonzero) >= 2 and nonzero[0] != 0:
-        slope = nonzero[-1] / nonzero[0]
-    else:
-        slope = 1.0
-
-    return (
-        0.42 * math.log(sum(d[-7:]) + 1)
-        + 1.30 * math.log(max(m3 / (m4 + 1), 0.1))
-        + 10.5 * game["favorites"] / (game["visits"] + 1)
-        + 0.075 * game["avg_session_min"]
-        + 0.24 * math.log(max(slope, 0.1))
+def breakout_score(game):
+    daily = game["daily_visits"]
+    visits = game["visits"]
+    s7 = sum(daily[-7:])
+    ratio_recent = (sum(daily[-3:]) + 1) / (sum(daily[-7:-3]) + 4)
+    score = (
+        1.2 * math.log(max(ratio_recent, 0.1))
+        + 0.9 * math.log(s7 + 1)
+        + 7 * game["favorites"] / (visits + 1)
+        + 0.05 * game["avg_session_min"]
     )
+    if is_new_game(daily):
+        score += NEW_GAME_BOOST
+    return score
+
+
+def is_new_game(daily):
+    midpoint = len(daily) // 2
+    for index, visits in enumerate(daily):
+        if visits != 0:
+            return index >= midpoint
+    return False  # all-zero window: no first-visit signal at all
+
+
+def ranked_ids(path):
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    candidates = [game for game in data["games"] if game["visits"] < VISIT_CAP]
+    candidates.sort(key=breakout_score, reverse=True)
+    return [game["id"] for game in candidates[:MAX_RANKED]]
 
 
 def main():
-    input_dir = os.environ["MAKEFUN_INPUT_DIR"]
-    output_dir = os.environ["MAKEFUN_OUTPUT_DIR"]
+    input_dir = os.environ.get("MAKEFUN_INPUT_DIR")
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if not input_dir or not output_dir:
+        raise SystemExit("usage: MAKEFUN_INPUT_DIR=<dir> MAKEFUN_OUTPUT_DIR=<dir> python3 main.py")
+    if not os.path.isdir(input_dir):
+        raise SystemExit(f"MAKEFUN_INPUT_DIR does not exist: {input_dir}")
     os.makedirs(output_dir, exist_ok=True)
-
     for name in sorted(os.listdir(input_dir)):
         if not name.endswith(".in"):
             continue
-
-        with open(os.path.join(input_dir, name), encoding="utf-8") as f:
-            games = json.load(f)["games"]
-
-        drifts = [
-            (sum(g["daily_visits"][-7:]) + 1) / (sum(g["daily_visits"][:7]) + 1)
-            for g in games
-            if g["visits"] >= 25000
-        ]
-        # No high-visit reference games means no drift signal, so allow scoring.
-        drift_median = statistics.median_low(drifts) if drifts else 1.0
-
-        if drift_median < 0.9:
-            ranked = []
-        else:
-            eligible = [g for g in games if g["visits"] < 25000]
-            ranked = [
-                g["id"]
-                for g in sorted(
-                    eligible,
-                    key=lambda g: (
-                        -_score(g),
-                        -g["avg_session_min"],
-                        -(g["favorites"] / (g["visits"] + 1)),
-                        g["id"],
-                    ),
-                )[:10]
-            ]
-
-        with open(os.path.join(output_dir, name[:-3] + ".out"), "w", encoding="utf-8") as f:
-            json.dump({"ranked": ranked}, f)
-            f.write("\n")
+        ranked = ranked_ids(os.path.join(input_dir, name))
+        out_path = os.path.join(output_dir, name[:-3] + ".out")
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ranked": ranked}) + "\n")
 
 
 if __name__ == "__main__":

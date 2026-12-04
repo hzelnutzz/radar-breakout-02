@@ -1,29 +1,39 @@
+"""Undervisited Radar engine.
+
+Reads JSON game records from every *.in file in MAKEFUN_INPUT_DIR, applies a
+drift gate using high-visit reference games, ranks eligible low-visit games by
+a likelihood score, and writes MAKEFUN_OUTPUT_DIR/<stem>.out for each input.
+"""
+
 import json
 import math
 import os
+from pathlib import Path
+import statistics
 
 
-def median(values):
-    values = sorted(values)
-    n = len(values)
-    if n == 0:
-        return None
-    mid = n // 2
-    if n % 2:
-        return float(values[mid])
-    return (values[mid - 1] + values[mid]) / 2.0
+def tail_slope(daily_visits):
+    """Compute recent-traffic slope from the last five daily visits.
+
+    The slope is the last (rightmost) nonzero value divided by the first
+    (leftmost) nonzero value in the tail. It returns 0.0 when the tail is
+    entirely zero, and 1.0 when only one value is nonzero.
+    """
+    tail = daily_visits[-5:]
+    first = next((x for x in tail if x != 0), None)
+    if first is None:
+        return 0.0
+    last = next(x for x in reversed(tail) if x != 0)
+    return last / first
 
 
-def game_score(game):
-    dv = game["daily_visits"]
-    recent7 = sum(dv[-7:])
-    m3 = sum(dv[-3:]) / 3.0
-    m4 = sum(dv[-7:-3]) / 4.0
-    last5 = dv[-5:]
-    nonzero = [v for v in last5 if v != 0]
-    slope = nonzero[-1] / nonzero[0] if nonzero else 0.0
+def score_game(game):
+    d = game["daily_visits"]
+    m3 = sum(d[-3:]) / 3.0
+    m4 = sum(d[-7:-3]) / 4.0
+    slope = tail_slope(d)
     return (
-        0.48 * math.log(recent7 + 1)
+        0.48 * math.log(sum(d[-7:]) + 1)
         + 0.96 * math.log(max(m3 / (m4 + 1), 0.1))
         + 8.0 * game["favorites"] / (game["visits"] + 1)
         + 0.058 * game["avg_session_min"]
@@ -31,35 +41,30 @@ def game_score(game):
     )
 
 
-def main():
-    in_dir = os.environ["MAKEFUN_INPUT_DIR"]
-    out_dir = os.environ["MAKEFUN_OUTPUT_DIR"]
-    os.makedirs(out_dir, exist_ok=True)
+def drift_ratio(game):
+    d = game["daily_visits"]
+    return (sum(d[-7:]) + 1) / (sum(d[:7]) + 1)
 
-    for name in sorted(os.listdir(in_dir)):
-        if not name.endswith(".in"):
-            continue
-        with open(os.path.join(in_dir, name), encoding="utf-8") as fh:
-            data = json.load(fh)
 
-        ratios = []
-        eligible = []
-        for game in data.get("games", []):
-            dv = game["daily_visits"]
-            if game["visits"] >= 25000:
-                ratios.append((sum(dv[-7:]) + 1.0) / (sum(dv[:7]) + 1.0))
-            else:
-                eligible.append(game)
-
-        gate = median(ratios)
+def process_file(path, out_dir):
+    games = json.loads(path.read_text())["games"]
+    refs = [drift_ratio(g) for g in games if g["visits"] >= 25000]
+    median = statistics.median(refs) if refs else 1.0
+    if median < 0.9:
         ranked = []
-        if gate is not None and gate >= 0.9:
-            eligible.sort(key=lambda g: -game_score(g))
-            ranked = [g["id"] for g in eligible[:10]]
+    else:
+        eligible = [g for g in games if g["visits"] < 25000]
+        eligible.sort(key=lambda g: (-score_game(g), g["id"]))
+        ranked = [g["id"] for g in eligible[:10]]
+    (out_dir / (path.stem + ".out")).write_text(json.dumps({"ranked": ranked}))
 
-        out_path = os.path.join(out_dir, name[:-3] + ".out")
-        with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump({"ranked": ranked}, fh, separators=(",", ":"))
+
+def main():
+    in_dir = Path(os.environ["MAKEFUN_INPUT_DIR"])
+    out_dir = Path(os.environ["MAKEFUN_OUTPUT_DIR"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for path in sorted(in_dir.glob("*.in")):
+        process_file(path, out_dir)
 
 
 if __name__ == "__main__":

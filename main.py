@@ -2,27 +2,19 @@ import json
 import math
 import os
 import statistics
-from pathlib import Path
 
 
-def drift_ratio(game):
+def _score(game):
     d = game["daily_visits"]
-    return (sum(d[-7:]) + 1) / (sum(d[:7]) + 1)
 
-
-def tail_slope(d):
-    tail = d[-5:]
-    nonzero = [x for x in tail if x != 0]
-    if not nonzero:
-        return 0.0
-    return nonzero[-1] / nonzero[0]
-
-
-def score_game(game):
-    d = game["daily_visits"]
     m3 = sum(d[-3:]) / 3.0
     m4 = sum(d[-7:-3]) / 4.0
-    slope = tail_slope(d)
+
+    tail = d[-5:]
+    nonzero = [x for x in tail if x != 0]
+    # All-zero tail has no defined slope; a neutral value avoids penalizing it.
+    slope = nonzero[-1] / nonzero[0] if nonzero else 1.0
+
     return (
         0.48 * math.log(sum(d[-7:]) + 1)
         + 0.96 * math.log(max(m3 / (m4 + 1), 0.1))
@@ -32,28 +24,35 @@ def score_game(game):
     )
 
 
-def process(in_path, out_dir):
-    games = json.loads(in_path.read_text())["games"]
-    refs = [drift_ratio(g) for g in games if g["visits"] >= 25000]
-    gate = statistics.median(refs) if refs else 1.0
-
-    ranked = []
-    if gate >= 0.9:
-        eligible = [g for g in games if g["visits"] < 25000]
-        eligible.sort(key=lambda g: (-score_game(g), g["id"]))
-        ranked = [g["id"] for g in eligible[:10]]
-
-    (out_dir / (in_path.stem + ".out")).write_text(
-        json.dumps({"ranked": ranked})
-    )
-
-
 def main():
-    in_dir = Path(os.environ["MAKEFUN_INPUT_DIR"])
-    out_dir = Path(os.environ["MAKEFUN_OUTPUT_DIR"])
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for in_path in sorted(in_dir.glob("*.in")):
-        process(in_path, out_dir)
+    input_dir = os.environ["MAKEFUN_INPUT_DIR"]
+    output_dir = os.environ["MAKEFUN_OUTPUT_DIR"]
+    os.makedirs(output_dir, exist_ok=True)
+
+    for name in sorted(os.listdir(input_dir)):
+        if not name.endswith(".in"):
+            continue
+
+        with open(os.path.join(input_dir, name), encoding="utf-8") as f:
+            games = json.load(f)["games"]
+
+        drifts = [
+            (sum(g["daily_visits"][-7:]) + 1) / (sum(g["daily_visits"][:7]) + 1)
+            for g in games
+            if g["visits"] >= 25000
+        ]
+        # No high-visit reference games means no drift signal, so allow scoring.
+        drift_median = statistics.median(drifts) if drifts else 1.0
+
+        if drift_median < 0.9:
+            ranked = []
+        else:
+            eligible = [g for g in games if g["visits"] < 25000]
+            ranked = [g["id"] for g in sorted(eligible, key=_score, reverse=True)[:10]]
+
+        with open(os.path.join(output_dir, name[:-3] + ".out"), "w", encoding="utf-8") as f:
+            json.dump({"ranked": ranked}, f)
+            f.write("\n")
 
 
 if __name__ == "__main__":

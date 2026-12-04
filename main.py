@@ -20,11 +20,11 @@ def _score(game):
         slope = 1.0
 
     return (
-        0.48 * math.log(sum(d[-7:]) + 1)
-        + 0.96 * math.log(max(m3 / (m4 + 1), 0.1))
-        + 8.0 * game["favorites"] / (game["visits"] + 1)
-        + 0.058 * game["avg_session_min"]
-        + 0.18 * math.log(max(slope, 0.1))
+        0.42 * math.log(sum(d[-7:]) + 1)
+        + 1.30 * math.log(max(m3 / (m4 + 1), 0.1))
+        + 10.5 * game["favorites"] / (game["visits"] + 1)
+        + 0.075 * game["avg_session_min"]
+        + 0.24 * math.log(max(slope, 0.1))
     )
 
 
@@ -52,7 +52,18 @@ def main():
             ranked = []
         else:
             eligible = [g for g in games if g["visits"] < 25000]
-            ranked = [g["id"] for g in sorted(eligible, key=_score, reverse=True)[:10]]
+            ranked = [
+                g["id"]
+                for g in sorted(
+                    eligible,
+                    key=lambda g: (
+                        -_score(g),
+                        -g["avg_session_min"],
+                        -(g["favorites"] / (g["visits"] + 1)),
+                        g["id"],
+                    ),
+                )[:10]
+            ]
 
         with open(os.path.join(output_dir, name[:-3] + ".out"), "w", encoding="utf-8") as f:
             json.dump({"ranked": ranked}, f)

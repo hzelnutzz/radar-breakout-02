@@ -15,8 +15,7 @@ import os
 import statistics
 
 BIG_VISIT_THRESHOLD = 25000
-GATE_MEDIAN_FLOOR = 0.93
-GATE_FIRST7_MIN_VISITS = 400
+GATE_MEDIAN_FLOOR = 0.90
 MAX_RANKED = 10
 
 
@@ -46,7 +45,7 @@ def breakout_score(game):
         2.508 * math.log(max(r3, 0.1))
         + 1.104 * math.log(max(r7, 0.1))
         - 0.394 * math.log(s7 + 1)
-        + 2.0 * 100 * fav_ratio
+        + 1.667 * 100 * fav_ratio
         + 0.59 * game["avg_session_min"]
         - 0.080 * game["days_since_release"] / 30
         - 0.499 * first_pos / 14
@@ -59,7 +58,6 @@ def rank_games(games):
         game
         for game in games
         if game["visits"] >= BIG_VISIT_THRESHOLD
-        and sum(game["daily_visits"][:7]) >= GATE_FIRST7_MIN_VISITS
     ]
     if big and statistics.median(drift_ratio(game) for game in big) < GATE_MEDIAN_FLOOR:
         return []

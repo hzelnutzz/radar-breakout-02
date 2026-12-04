@@ -12,8 +12,12 @@ def _score(game):
 
     tail = d[-5:]
     nonzero = [x for x in tail if x != 0]
-    # All-zero tail has no defined slope; a neutral value avoids penalizing it.
-    slope = nonzero[-1] / nonzero[0] if nonzero else 1.0
+    # A slope needs two distinct nonzero observations and a nonzero denominator;
+    # otherwise use a neutral value so sparse tails are not penalized.
+    if len(nonzero) >= 2 and nonzero[0] != 0:
+        slope = nonzero[-1] / nonzero[0]
+    else:
+        slope = 1.0
 
     return (
         0.48 * math.log(sum(d[-7:]) + 1)
@@ -42,7 +46,7 @@ def main():
             if g["visits"] >= 25000
         ]
         # No high-visit reference games means no drift signal, so allow scoring.
-        drift_median = statistics.median(drifts) if drifts else 1.0
+        drift_median = statistics.median_low(drifts) if drifts else 1.0
 
         if drift_median < 0.9:
             ranked = []

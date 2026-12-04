@@ -93,7 +93,12 @@ def gate_is_closed(games):
 
 
 def rank_snapshot(games):
-    """Rank one snapshot: up to 10 under-visited ids, likeliest breakout first."""
+    """Rank one snapshot: up to 10 under-visited ids, likeliest breakout first.
+
+    Big games only take part in the drift gate, never in the ranking
+    itself, and a closed gate yields an empty ranking rather than a
+    partial one.
+    """
     if gate_is_closed(games):
         return []
     under_visited = [game for game in games if game["visits"] < BIG_GAME_MIN_VISITS]

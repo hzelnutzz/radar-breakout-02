@@ -1,30 +1,21 @@
-"""Undervisited Radar engine.
-
-Reads JSON game records from every *.in file in MAKEFUN_INPUT_DIR, applies a
-drift gate using high-visit reference games, ranks eligible low-visit games by
-a likelihood score, and writes MAKEFUN_OUTPUT_DIR/<stem>.out for each input.
-"""
-
 import json
 import math
 import os
-from pathlib import Path
 import statistics
+from pathlib import Path
 
 
-def tail_slope(daily_visits):
-    """Compute recent-traffic slope from the last five daily visits.
+def drift_ratio(game):
+    d = game["daily_visits"]
+    return (sum(d[-7:]) + 1) / (sum(d[:7]) + 1)
 
-    The slope is the last (rightmost) nonzero value divided by the first
-    (leftmost) nonzero value in the tail. It returns 0.0 when the tail is
-    entirely zero, and 1.0 when only one value is nonzero.
-    """
-    tail = daily_visits[-5:]
-    first = next((x for x in tail if x != 0), None)
-    if first is None:
+
+def tail_slope(d):
+    tail = d[-5:]
+    nonzero = [x for x in tail if x != 0]
+    if not nonzero:
         return 0.0
-    last = next(x for x in reversed(tail) if x != 0)
-    return last / first
+    return nonzero[-1] / nonzero[0]
 
 
 def score_game(game):
@@ -41,32 +32,29 @@ def score_game(game):
     )
 
 
-def drift_ratio(game):
-    d = game["daily_visits"]
-    return (sum(d[-7:]) + 1) / (sum(d[:7]) + 1)
-
-
-def process_file(path, out_dir):
-    games = json.loads(path.read_text())["games"]
+def process(in_path, out_dir):
+    games = json.loads(in_path.read_text())["games"]
     refs = [drift_ratio(g) for g in games if g["visits"] >= 25000]
-    median = statistics.median(refs) if refs else 1.0
-    if median < 0.9:
-        ranked = []
-    else:
+    gate = statistics.median(refs) if refs else 1.0
+
+    ranked = []
+    if gate >= 0.9:
         eligible = [g for g in games if g["visits"] < 25000]
         eligible.sort(key=lambda g: (-score_game(g), g["id"]))
         ranked = [g["id"] for g in eligible[:10]]
-    (out_dir / (path.stem + ".out")).write_text(json.dumps({"ranked": ranked}))
+
+    (out_dir / (in_path.stem + ".out")).write_text(
+        json.dumps({"ranked": ranked})
+    )
 
 
 def main():
     in_dir = Path(os.environ["MAKEFUN_INPUT_DIR"])
     out_dir = Path(os.environ["MAKEFUN_OUTPUT_DIR"])
     out_dir.mkdir(parents=True, exist_ok=True)
-    for path in sorted(in_dir.glob("*.in")):
-        process_file(path, out_dir)
+    for in_path in sorted(in_dir.glob("*.in")):
+        process(in_path, out_dir)
 
 
 if __name__ == "__main__":
     main()
-# reviewed by agent
